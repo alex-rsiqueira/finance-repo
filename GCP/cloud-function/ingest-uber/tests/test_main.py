@@ -1,9 +1,11 @@
+import time
 from datetime import date, datetime, timezone
 
 import pytest
 
 import main
-from conftest import (LOG, NEW_EXPORT, OLD_EXPORT, ORDERS, TRIPS_V1, drop, make_zip)
+from conftest import (DETAILS_EXPORT, DETAILS_V4, LOG, NEW_EXPORT, OLD_EXPORT, ORDERS, TRIPS_V1, TRIPS_V4,
+                      drop, make_zip)
 
 TRIPS = "test-project.raw.tb_uber_trip_rows"
 ORDERS_TABLE = "test-project.raw.tb_uber_eats_order_rows"
@@ -46,6 +48,37 @@ def test_zip_without_trips_fails_and_names_its_files(env):
     assert "inbox/broken.zip" in env.bucket.objects
 
 
+def test_zip_without_orders_file_reads_its_details():
+    rows = main.read_export(make_zip(DETAILS_EXPORT))
+    assert len(rows["trips"]) == 1 and rows["eats_orders"] == []
+    assert [r[2]["Item_Name"] for r in rows["eats_order_details"]] == ["Ovos", "Leite"]
+
+
+def test_zip_without_any_eats_file_fails_and_names_its_files(env):
+    files = {"Uber Data/Rider/rider_lifetime_trips-0.csv": TRIPS_V4,
+             "Uber Data/Eats/eats_app_analytics-0.csv": "a,b\n1,2\n"}
+    with pytest.raises(main.MissingFiles) as error:
+        main.read_export(make_zip(files))
+    assert "eats_orders or eats_order_details" in str(error.value) and "no trips" not in str(error.value)
+    assert "Uber Data/Eats/eats_app_analytics-0.csv" in str(error.value)
+    # a details file with a header and no row is no Eats data either
+    with pytest.raises(main.MissingFiles):
+        main.read_export(make_zip(dict(files, **{"Uber Data/Eats/eats_order_details-0.csv":
+                                                 DETAILS_V4.splitlines()[0] + "\n"})))
+
+    drop(env, "inbox/broken.zip", files)
+    assert TRIPS not in env.bq.tables and DETAILS_TABLE not in env.bq.tables
+    [log] = env.bq.tables[LOG]
+    assert log["status"] == "error" and "eats_app_analytics-0.csv" in log["error_message"]
+    assert "inbox/broken.zip" in env.bucket.objects
+
+
+def test_zip_with_details_and_no_trips_fails():
+    with pytest.raises(main.MissingFiles) as error:
+        main.read_export(make_zip({"Uber Data/Eats/eats_order_details-0.csv": DETAILS_V4}))
+    assert "no trips file" in str(error.value) and "eats_orders" not in str(error.value).split(";")[0]
+
+
 def test_record_keeps_every_column_and_empty_cells():
     trips = 'city_name,request_timestamp_utc,card_number,note\n' \
             'Lisbon,2026-10-13T10:26:14.000Z,,"two\nlines"\n' \
@@ -75,6 +108,29 @@ def test_export_as_of_is_the_latest_trip_or_order():
     assert main.export_as_of(rows) == datetime(2024, 10, 20, 8, 0, 0, tzinfo=timezone.utc)
 
 
+def test_export_as_of_reads_the_details_when_they_are_the_latest():
+    files = dict(DETAILS_EXPORT, **{"Uber Data/Rider/rider_lifetime_trips-0.csv":
+                                    "city_name,request_timestamp_utc\nLisbon,2026-12-01 10:00:00\n"})
+    assert main.export_as_of(main.read_export(make_zip(files))) == datetime(2026, 12, 5, 22, 12, 51,
+                                                                           tzinfo=timezone.utc)
+
+
+def test_time_without_a_zone_is_utc_whatever_the_machine_zone(monkeypatch):
+    monkeypatch.setenv("TZ", "America/Sao_Paulo")
+    time.tzset()
+    try:
+        rows = main.read_export(make_zip(DETAILS_EXPORT))
+        assert main.export_as_of(rows) == datetime(2026, 12, 7, 1, 4, 20, tzinfo=timezone.utc)
+        # a time with a zone is still converted, not relabelled
+        rows = main.read_export(make_zip(dict(DETAILS_EXPORT, **{
+            "Uber Data/Rider/rider_lifetime_trips-0.csv":
+            "city_name,request_timestamp_utc\nLisbon,2026-12-08T01:00:00+02:00\n"})))
+        assert main.export_as_of(rows) == datetime(2026, 12, 7, 23, 0, 0, tzinfo=timezone.utc)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_names_outside_inbox_are_ignored(env):
     drop(env, "archive/2026-10-26/x.zip", NEW_EXPORT)
     drop(env, "inbox/notes.txt", b"not a zip")
@@ -93,6 +149,17 @@ def test_a_new_export_loads_three_tables_and_is_archived(env):
     assert set(env.bucket.objects) == {"archive/2026-10-26/Uber Data Request A895E707 2.zip"}
     log = env.bq.tables[LOG][0]
     assert log["status"] == "success" and log["source_id"] == "uber" and log["rows_loaded"] == 3
+    assert not [t for t in env.bq.tables if "_tmp_" in t]
+
+
+def test_an_export_without_orders_file_loads_trips_and_details(env):
+    drop(env, "inbox/Uber Data Request A895E707.zip", DETAILS_EXPORT)
+    assert len(env.bq.tables[TRIPS]) == 1 and len(env.bq.tables[DETAILS_TABLE]) == 2
+    assert ORDERS_TABLE not in env.bq.tables
+    assert env.bq.tables[DETAILS_TABLE][0]["export_as_of"] == datetime(2026, 12, 7, 1, 4, 20, tzinfo=timezone.utc)
+    assert set(env.bucket.objects) == {"archive/2026-12-07/Uber Data Request A895E707.zip"}
+    assert [r["status"] for r in env.bq.tables[LOG]] == ["success", "dataform_run_started"]
+    assert env.bq.tables[LOG][0]["rows_loaded"] == 3
     assert not [t for t in env.bq.tables if "_tmp_" in t]
 
 
