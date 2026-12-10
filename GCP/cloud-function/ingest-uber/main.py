@@ -6,12 +6,16 @@ archive/ that ends every run does not start another one. For a zip:
 
   1. The trips, Eats orders and Eats order details files are read from it as received: every
      CSV row becomes one JSON record, every column kept, empty cells as "". Other files are
-     never read. A zip with no trips or no Eats orders file fails, naming the files it holds.
+     never read. A zip with no trips file, or with neither an Eats orders nor an Eats order
+     details file, fails, naming the files it holds: from December 2026 the export has no
+     Eats orders file, and the details file carries the order items (finance-backend
+     plans/uber-export-format.md).
   2. A zip whose MD5 already has a successful run in raw.tb_ingestion_log is only archived.
   3. Otherwise each file kind is loaded into a temp table and the three raw tables are written
      in one transaction, so a failed load writes nothing.
-  4. The zip moves to archive/<export date>/, the date of the latest trip or order in it; a
-     different zip already at that name is never overwritten.
+  4. The zip moves to archive/<export date>/, the date of the latest trip or order in it (a
+     time written without a zone is UTC); a different zip already at that name is never
+     overwritten.
   5. One row in raw.tb_ingestion_log. After a load that wrote rows, a Dataform run of the uber
      tag starts; a run that cannot start is logged and does not change the load's outcome.
 
@@ -43,8 +47,10 @@ TABLES = {"trips": "tb_uber_trip_rows",
 KINDS = {"trips": ["*/Rider/trips_data*.csv", "*/Rider/rider_lifetime_trips*.csv"],
          "eats_orders": ["*/Eats/user_orders*.csv"],
          "eats_order_details": ["*/Eats/eats_order_details*.csv"]}
-REQUIRED = ["trips", "eats_orders"]
-TIMES = {"trips": ["request_timestamp_utc", "request_time"], "eats_orders": ["Request_Time_Local"]}
+# An export must have a file with rows of one kind of each group
+REQUIRED = [["trips"], ["eats_orders", "eats_order_details"]]
+TIMES = {"trips": ["request_timestamp_utc", "request_time"], "eats_orders": ["Request_Time_Local"],
+         "eats_order_details": ["Request_Time_Local"]}
 
 DATAFORM_API = "https://dataform.googleapis.com/v1"
 DATAFORM_LOCATION = "us-central1"
@@ -70,17 +76,17 @@ def read_export(content):
                 continue
             reader = csv.DictReader(io.StringIO(z.read(name).decode("utf-8-sig"), newline=""))
             rows[kind] += [(name, i, record) for i, record in enumerate(reader, start=1)]
-    missing = [kind for kind in REQUIRED if not rows[kind]]
+    missing = [" or ".join(kinds) for kinds in REQUIRED if not any(rows[kind] for kind in kinds)]
     if missing:
-        raise MissingFiles(f"no {' or '.join(missing)} file in the export; it holds: {', '.join(names)}")
+        raise MissingFiles(f"no {' file and no '.join(missing)} file in the export; it holds: {', '.join(names)}")
     return rows
 
 
 def export_as_of(rows):
-    """The latest trip or Eats order request time in the export."""
-    times = [record[field] for kind, fields in TIMES.items() for _, _, record in rows[kind]
-             for field in fields if record.get(field)]
-    return max(datetime.fromisoformat(t).astimezone(timezone.utc) for t in times)
+    """The latest trip or Eats order request time in the export. A time without a zone is UTC."""
+    times = [datetime.fromisoformat(record[field]) for kind, fields in TIMES.items()
+             for _, _, record in rows[kind] for field in fields if record.get(field)]
+    return max(t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in times)
 
 
 def archive_name(export_date, zip_name, export_id, taken):

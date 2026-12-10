@@ -16,6 +16,10 @@ Every CSV row of the trips, Eats orders and Eats order details files is stored a
 one JSON `record`; Dataform's staging picks the fields (so a renamed Uber column needs a
 staging change, never a new table). How a run goes is in `main.py`'s docstring.
 
+An export must hold a trips file and Eats data in one of the two Eats files: since December 2026
+Uber's export has no `user_orders` file, and `eats_order_details` carries the order items
+(finance-backend `plans/uber-export-format.md`).
+
 ## Deploy
 
 `.github/workflows/deploy-uber.yml` deploys the Cloud Run function on every merge to `main` that

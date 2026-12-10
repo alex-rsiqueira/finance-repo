@@ -28,6 +28,16 @@ ORDERS_V3 = "City_Name,Restaurant_Name,Request_Time_Local,Order_Status,Item_Name
             "Ericeira,Continente,2026-10-26T13:50:47.000Z,completed,Ovos,3.74,62.86,EUR\n"
 DETAILS_V3 = "Order_UUID,Request_Time_Local,Restaurant_Name,Item_Name\n" \
              "3977fccc-aba0-4a11-a494-4dcb25c35733,2026-10-26T13:50:47.000Z,Continente,Ovos\n"
+# From December 2026 the export has no user_orders file: the details file carries the order
+# items, and times are written without a zone
+TRIPS_V4 = "city_name,request_timestamp_utc,status,original_fare_local,card_number\n" \
+           "Lisbon,2026-12-07 01:04:20,completed,8.2,1234\n"
+DETAILS_V4 = "City_Name,Restaurant_Name,Request_Time_Local,Order_Status,Item_Name,Item_Price,Order_Price," \
+             "Currency,Order_UUID\n" \
+             "Ericeira,Continente,2026-12-05 22:12:51,completed,Ovos,3.74,62.86,EUR," \
+             "3977fccc-aba0-4a11-a494-4dcb25c35733\n" \
+             "Ericeira,Continente,2026-12-05 22:12:51,completed,Leite,0.99,62.86,EUR," \
+             "3977fccc-aba0-4a11-a494-4dcb25c35733\n"
 
 
 def make_zip(files):
@@ -46,6 +56,9 @@ OLD_EXPORT = {"Uber Data/Rider/trips_data-0.csv": TRIPS_V1,
 NEW_EXPORT = {"Uber Data/Rider/rider_lifetime_trips-0.csv": TRIPS_V3,
               "Uber Data/Eats/user_orders-0.csv": ORDERS_V3,
               "Uber Data/Eats/eats_order_details-0.csv": DETAILS_V3}
+DETAILS_EXPORT = {"Uber Data/Rider/rider_lifetime_trips-0.csv": TRIPS_V4,
+                  "Uber Data/Eats/eats_order_details-0.csv": DETAILS_V4,
+                  "Uber Data/Eats/eats_app_analytics-0.csv": "a,b\n1,2\n"}
 
 
 def md5_base64(content):
