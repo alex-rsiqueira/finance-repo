@@ -22,7 +22,9 @@
 # The upload runs as the service account uber-inbox-uploader, from a gcloud configuration of
 # its own (finance-backend plans/uber-export-format.md D-3). The Mac user's own gcloud login is
 # not used: Workspace ends that session every so often, and uploads then failed until someone
-# logged in again. The account may only create objects under inbox/ of the Uber bucket.
+# logged in again. The account may only create objects under inbox/ of the Uber bucket, so the
+# zip is sent to the Cloud Storage API with curl: gcloud storage cp first looks the destination
+# up and lists the bucket, which that account may not do.
 # Set it up (once; --condition needs the bucket's uniform access, which it has):
 #   PROJECT=finances-314506
 #   SA=uber-inbox-uploader@$PROJECT.iam.gserviceaccount.com
@@ -33,9 +35,10 @@
 #     --condition='title=inbox-only,expression=resource.name.startsWith("projects/_/buckets/finance_uber_data/objects/inbox/")'
 #   mkdir -p ~/.config/finance && chmod 700 ~/.config/finance
 #   gcloud iam service-accounts keys create ~/.config/finance/uber-inbox-uploader.json --iam-account=$SA
+#   sleep 60   # a new key is refused ("Invalid JWT Signature") for its first moments
 #   CLOUDSDK_CONFIG=~/.config/finance/gcloud-uber-inbox \
-#     gcloud auth activate-service-account --key-file ~/.config/finance/uber-inbox-uploader.json
-#   rm ~/.config/finance/uber-inbox-uploader.json   # the configuration keeps its own copy
+#     gcloud auth activate-service-account --key-file ~/.config/finance/uber-inbox-uploader.json \
+#     && rm ~/.config/finance/uber-inbox-uploader.json   # the configuration keeps its own copy
 # To withdraw it: gcloud iam service-accounts keys list / delete --iam-account=$SA.
 
 set -uo pipefail
@@ -84,7 +87,16 @@ for zip in "${zips[@]}"; do
     log "skipped $name: still arriving ($before then $after bytes)"
     continue
   fi
-  if ! CLOUDSDK_CONFIG="$UPLOADER" gcloud storage cp "$zip" "$BUCKET/inbox/$name" >> "$LOG" 2>&1; then
+  # One request creates inbox/<name>, and only if no object has that name (ifGenerationMatch=0).
+  # The name goes in the address with every byte percent-encoded, so a space or an accent cannot
+  # be read as anything else. The token goes to curl on its standard input, so it never shows in
+  # the process list.
+  object="$(printf 'inbox/%s' "$name" | od -An -tx1 | tr -d ' \n' | sed 's/../%&/g')"
+  token="$(CLOUDSDK_CONFIG="$UPLOADER" gcloud auth print-access-token 2>> "$LOG")"
+  if [[ -z "$token" ]] || ! printf 'Authorization: Bearer %s\n' "$token" | curl -sS --fail-with-body \
+      -X POST -H @- -H 'Content-Type: application/zip' --data-binary @"$zip" \
+      "https://storage.googleapis.com/upload/storage/v1/b/${BUCKET#gs://}/o?uploadType=media&ifGenerationMatch=0&fields=name,size&name=$object" \
+      >> "$LOG" 2>&1; then
     log "upload failed: $name stays in the inbox"
     continue
   fi
